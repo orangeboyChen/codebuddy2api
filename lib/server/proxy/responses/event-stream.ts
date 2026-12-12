@@ -18,12 +18,14 @@ import {
 import { proxyChatCompletions, type ProxyContext } from '../codebuddy';
 import { executeImageGenerationLoop } from '../image-generation';
 import {
+  buildResponseSessionFailedEvent,
   buildResponsesRequestEcho,
   buildResponsesWebSearchCallItem,
   mapChatResponseToResponsesStream,
 } from './payload';
 import { createResponseId } from './ids';
 import { getUpstreamErrorMessage } from '../anthropic/errors';
+import { ResponseSessionTooLargeError } from './session';
 
 import { mapChatStreamToResponsesEventStream } from './stream';
 import {
@@ -388,7 +390,14 @@ export const createResponsesEventStream = async (
       };
 
       void run().catch((error) => {
-        if (!cancelled) controller.error(error);
+        if (cancelled) return;
+        if (error instanceof ResponseSessionTooLargeError) {
+          enqueueEvent(buildResponseSessionFailedEvent(responseId, error));
+          controller.enqueue(encodeDoneFrame());
+          controller.close();
+          return;
+        }
+        controller.error(error);
       });
     },
     async cancel(reason): Promise<void> {

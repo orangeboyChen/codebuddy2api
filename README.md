@@ -48,6 +48,8 @@ The gateway exposes these endpoints under `/v1`:
 - `POST /v1/messages` — Anthropic Messages
 - `GET /v1/models` — models available to the requesting access key
 
+Inference endpoints accept JSON bodies up to 32 MiB. Responses sessions can store up to 40 MiB per response, including replay history and the assistant reply. When continuing by `previous_response_id`, stored history counts toward that session limit.
+
 Authenticate inference requests with either header:
 
 ```http

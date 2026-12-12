@@ -1,20 +1,17 @@
-/**
- * Ceiling on a proxied JSON request body. `request.json()` buffers and parses
- * the whole payload before any check is possible, and the parsed form is
- * typically several times larger than the raw bytes, so an oversized body has
- * to be rejected before parsing rather than after.
- */
-const MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
+import { BYTES_PER_MIB, MAX_REQUEST_BODY_BYTES } from './body-limits';
 
 export class RequestBodyTooLargeError extends Error {
-  readonly limitBytes: number;
+  readonly detail: { limit_bytes: number; received_bytes: number };
 
-  constructor(limitBytes: number) {
+  constructor(receivedBytes: number) {
     super(
-      `Request body exceeds the maximum size of ${Math.floor(limitBytes / (1024 * 1024))}MB`,
+      `Request body exceeds the maximum size of ${MAX_REQUEST_BODY_BYTES / BYTES_PER_MIB} MiB (observed ${receivedBytes} bytes)`,
     );
     this.name = 'RequestBodyTooLargeError';
-    this.limitBytes = limitBytes;
+    this.detail = {
+      limit_bytes: MAX_REQUEST_BODY_BYTES,
+      received_bytes: receivedBytes,
+    };
   }
 }
 
@@ -60,7 +57,7 @@ const readCappedText = async (request: Request): Promise<string> => {
       totalBytes += value.byteLength;
 
       if (totalBytes > MAX_REQUEST_BODY_BYTES) {
-        throw new RequestBodyTooLargeError(MAX_REQUEST_BODY_BYTES);
+        throw new RequestBodyTooLargeError(totalBytes);
       }
 
       chunks.push(decoder.decode(value, { stream: true }));
@@ -88,7 +85,7 @@ export const getJsonBody = async <T>(request: Request): Promise<T> => {
   // Cheap fast path: reject a body that declares itself oversized without
   // reading any of it.
   if (declaredBytes !== null && declaredBytes > MAX_REQUEST_BODY_BYTES) {
-    throw new RequestBodyTooLargeError(MAX_REQUEST_BODY_BYTES);
+    throw new RequestBodyTooLargeError(declaredBytes);
   }
 
   const text = await readCappedText(request);
@@ -96,21 +93,22 @@ export const getJsonBody = async <T>(request: Request): Promise<T> => {
   return JSON.parse(text) as T;
 };
 
-/**
- * Reads and parses the body, reporting a malformed or oversized body as a
- * `(status, message)` pair instead of throwing. Callers turn that into
- * whichever error shape their API contract uses, so the Anthropic route can
- * stay on `type: "error"` while the OpenAI-compatible routes keep
- * `{ error: { message } }`.
- */
+type JsonBodyFailure = { message: string } & (
+  | { status: 400; detail?: undefined }
+  | { status: 413; detail: RequestBodyTooLargeError['detail'] }
+);
+
+/** Reports malformed and oversized bodies in the caller's API error format. */
 export const readJsonBodyOrFailure = async <T>(
   request: Request,
-): Promise<{ body: T } | { failure: { message: string; status: number } }> => {
+): Promise<{ body: T } | { failure: JsonBodyFailure }> => {
   try {
     return { body: await getJsonBody<T>(request) };
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
-      return { failure: { message: error.message, status: 413 } };
+      return {
+        failure: { detail: error.detail, message: error.message, status: 413 },
+      };
     }
 
     return {
@@ -128,16 +126,9 @@ export const readJsonBodyOrErrorResponse = async <T>(
   const result = await readJsonBodyOrFailure<T>(request);
 
   if ('failure' in result) {
-    const { message, status } = result.failure;
+    const { detail, message, status } = result.failure;
 
-    return {
-      response:
-        status === 413
-          ? createErrorResponse(413, message, {
-              limit_bytes: MAX_REQUEST_BODY_BYTES,
-            })
-          : createErrorResponse(400, message),
-    };
+    return { response: createErrorResponse(status, message, detail) };
   }
 
   return result;

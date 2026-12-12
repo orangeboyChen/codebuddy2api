@@ -1,4 +1,8 @@
 import {
+  BYTES_PER_MIB,
+  MAX_REQUEST_BODY_BYTES,
+} from '@/lib/server/shared/body-limits';
+import {
   getJsonBody,
   readJsonBodyOrErrorResponse,
   readJsonBodyOrFailure,
@@ -50,7 +54,7 @@ describe('request body limits', () => {
     // The header claims 2x the cap; the body itself is tiny, so only the
     // declared length can be what triggers the rejection.
     const request = makeRequest(JSON.stringify({ input: 'small' }), {
-      'Content-Length': String(16 * 1024 * 1024),
+      'Content-Length': String(2 * MAX_REQUEST_BODY_BYTES),
     });
 
     await expect(getJsonBody(request)).rejects.toBeInstanceOf(
@@ -61,12 +65,20 @@ describe('request body limits', () => {
   it('rejects a chunked body that crosses the cap mid-stream', async () => {
     // No Content-Length: the limit must be enforced as bytes arrive, which is
     // the case a naive `request.text()` + post-check would miss.
-    const chunk = new Uint8Array(1024 * 1024).fill(0x61);
-    const request = makeChunkedRequest(Array.from({ length: 12 }, () => chunk));
-
-    await expect(getJsonBody(request)).rejects.toBeInstanceOf(
-      RequestBodyTooLargeError,
+    const chunk = new Uint8Array(BYTES_PER_MIB).fill(0x61);
+    const request = makeChunkedRequest(
+      Array.from(
+        { length: MAX_REQUEST_BODY_BYTES / BYTES_PER_MIB + 2 },
+        () => chunk,
+      ),
     );
+
+    await expect(getJsonBody(request)).rejects.toMatchObject({
+      detail: {
+        limit_bytes: MAX_REQUEST_BODY_BYTES,
+        received_bytes: MAX_REQUEST_BODY_BYTES + BYTES_PER_MIB,
+      },
+    });
   });
 
   it('reports the cap in the error message', async () => {
@@ -74,7 +86,9 @@ describe('request body limits', () => {
       'Content-Length': String(64 * 1024 * 1024),
     });
 
-    await expect(getJsonBody(request)).rejects.toThrow(/8MB/);
+    await expect(getJsonBody(request)).rejects.toThrow(
+      /32 MiB .*67108864 bytes/,
+    );
   });
 
   it('ignores a non-numeric Content-Length', async () => {
@@ -99,6 +113,17 @@ describe('request body limits', () => {
     });
   });
 
+  it('accepts JSON at the exact byte limit', async () => {
+    const input = 'x'.repeat(MAX_REQUEST_BODY_BYTES - 2);
+    const request = makeRequest(JSON.stringify(input), {
+      'Content-Length': String(MAX_REQUEST_BODY_BYTES),
+    });
+
+    await expect(
+      getJsonBody<string>(request).then((value) => value.length),
+    ).resolves.toBe(input.length);
+  });
+
   it('handles a request with no body', async () => {
     await expect(
       getJsonBody(makeRequest(null)).catch((error: unknown) => error),
@@ -120,7 +145,12 @@ describe('request body limits', () => {
 
     expect(result.response.status).toBe(413);
     await expect(result.response.json()).resolves.toMatchObject({
-      error: { detail: { limit_bytes: expect.any(Number) } },
+      error: {
+        detail: {
+          limit_bytes: MAX_REQUEST_BODY_BYTES,
+          received_bytes: 64 * BYTES_PER_MIB,
+        },
+      },
     });
   });
 
@@ -146,7 +176,14 @@ describe('request body limits', () => {
       }),
     );
     expect(tooLarge).toEqual({
-      failure: { message: expect.stringContaining('8MB'), status: 413 },
+      failure: {
+        detail: {
+          limit_bytes: MAX_REQUEST_BODY_BYTES,
+          received_bytes: 64 * BYTES_PER_MIB,
+        },
+        message: expect.stringContaining('32 MiB'),
+        status: 413,
+      },
     });
 
     const malformed = await readJsonBodyOrFailure(makeRequest('{not json'));
