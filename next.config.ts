@@ -1,11 +1,21 @@
 import createNextIntlPlugin from 'next-intl/plugin';
 import type { NextConfig } from 'next';
 
+import {
+  BYTES_PER_MIB,
+  MAX_REQUEST_BODY_BYTES,
+} from './lib/server/shared/body-limits';
+
 const desktopDevelopment = process.env.CODEBUDDY_DESKTOP_DEV?.trim() === '1';
 
 const nextConfig: NextConfig = {
   ...(desktopDevelopment ? { distDir: '.next-desktop' } : {}),
   output: 'standalone',
+  experimental: {
+    // Next drops the entire chunk that crosses its buffer cap. Leave room for
+    // that chunk so the route's byte counter can report 413 for chunked bodies.
+    proxyClientMaxBodySize: MAX_REQUEST_BODY_BYTES + BYTES_PER_MIB,
+  },
   outputFileTracingIncludes: {
     '/*': ['./lib/server/storage/migrations/**'],
   },

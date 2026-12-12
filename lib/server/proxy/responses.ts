@@ -30,6 +30,7 @@ import { mapChatResponseToResponsesPayload } from './responses/payload';
 import {
   getResponseSession,
   getValidatedPreviousSession,
+  ResponseSessionTooLargeError,
   storeUpstreamResponseBinding,
 } from './responses/session';
 import { createResponsesEventStream } from './responses/event-stream';
@@ -359,13 +360,14 @@ export const handleResponsesRequest = async (
       route: '/v1/responses',
       error,
     });
+    if (error instanceof ResponseSessionTooLargeError) {
+      return createErrorResponse(413, error.message, error.detail);
+    }
+
     return createErrorResponse(
       error instanceof Error && error.message.includes('previous_response_id')
         ? 400
-        : error instanceof Error &&
-            error.message.includes('Response session exceeds')
-          ? 413
-          : 500,
+        : 500,
       error instanceof Error ? error.message : 'Unexpected responses error',
     );
   }

@@ -2,6 +2,10 @@
 // Response session persistence
 // ---------------------------------------------------------------------------
 
+import {
+  BYTES_PER_MIB,
+  MAX_REQUEST_BODY_BYTES,
+} from '../../shared/body-limits';
 import type { ProxyContext } from '../codebuddy';
 import {
   deleteStorageJson,
@@ -14,7 +18,9 @@ import type { ResponseSession, ResponseSessionMetadata } from './types';
 
 export const MAX_RESPONSE_SESSIONS = 1_000;
 export const RESPONSE_SESSION_TTL_MS = 60 * 60 * 1000;
-export const MAX_RESPONSE_SESSION_BYTES = 8 * 1024 * 1024;
+// Storage includes the input, transcript metadata and the assistant reply.
+export const MAX_RESPONSE_SESSION_BYTES =
+  MAX_REQUEST_BODY_BYTES + 8 * BYTES_PER_MIB;
 export const MAX_RESPONSE_SESSION_TOTAL_BYTES = 64 * 1024 * 1024;
 export const MAX_RESPONSE_TRANSCRIPT_MESSAGES = 200;
 export const RESPONSE_SESSION_NAMESPACE = 'responses';
@@ -167,18 +173,33 @@ export const getValidatedPreviousSession = async (
   return previousSession;
 };
 
+export class ResponseSessionTooLargeError extends Error {
+  readonly detail: { limit_bytes: number; size_bytes: number };
+
+  constructor(sessionBytes: number) {
+    super(
+      `Response session exceeds the maximum size of ${MAX_RESPONSE_SESSION_BYTES / BYTES_PER_MIB} MiB (${sessionBytes} bytes)`,
+    );
+    this.name = 'ResponseSessionTooLargeError';
+    this.detail = {
+      limit_bytes: MAX_RESPONSE_SESSION_BYTES,
+      size_bytes: sessionBytes,
+    };
+  }
+}
+
 export const storeResponseSession = async (
   session: ResponseSession,
 ): Promise<void> => {
-  const serialized = JSON.stringify(session);
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_RESPONSE_SESSION_BYTES) {
-    throw new Error('Response session exceeds the maximum size');
+  const sessionBytes = Buffer.byteLength(JSON.stringify(session), 'utf8');
+  if (sessionBytes > MAX_RESPONSE_SESSION_BYTES) {
+    throw new ResponseSessionTooLargeError(sessionBytes);
   }
 
   if (isPgResponseSessionStore()) {
     await writeStorageJson(RESPONSE_SESSION_NAMESPACE, session.id, session);
     await writeStorageJson(RESPONSE_SESSION_INDEX_NAMESPACE, session.id, {
-      bytes: Buffer.byteLength(serialized, 'utf8'),
+      bytes: sessionBytes,
       createdAt: session.createdAt,
     });
     try {
@@ -192,7 +213,6 @@ export const storeResponseSession = async (
   const store = getSessionStore();
   const byteStore = getSessionByteStore();
   const previousBytes = byteStore.get(session.id) ?? 0;
-  const sessionBytes = Buffer.byteLength(serialized, 'utf8');
   store.set(session.id, session);
   byteStore.set(session.id, sessionBytes);
   setSessionTotalBytes(getSessionTotalBytes() - previousBytes + sessionBytes);
