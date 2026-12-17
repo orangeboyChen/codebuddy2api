@@ -105,6 +105,7 @@ import {
   handleResponsesRequest,
   resetResponseSessions,
 } from '@/lib/server/proxy/responses';
+import { MAX_RESPONSE_SESSION_BYTES } from '@/lib/server/proxy/responses/session';
 
 const repoRoot = process.cwd();
 const tempRootDir = path.join(repoRoot, '.tmp-test-responses-memory');
@@ -327,7 +328,7 @@ describe('Responses memory bounds', () => {
 
   it('does not persist an oversized response session', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      makeChatResponse('x'.repeat(9 * 1024 * 1024)),
+      makeChatResponse('x'.repeat(MAX_RESPONSE_SESSION_BYTES)),
     );
 
     const response = await handleResponsesRequest(makeRequest(), {
@@ -336,6 +337,16 @@ describe('Responses memory bounds', () => {
     });
 
     expect(response.status).toBe(413);
+    const payload = await response.json();
+    expect(payload.error).toMatchObject({
+      message: expect.stringContaining(
+        'Response session exceeds the maximum size of 40 MiB',
+      ),
+      detail: { limit_bytes: MAX_RESPONSE_SESSION_BYTES },
+    });
+    expect(payload.error.detail.size_bytes).toBeGreaterThan(
+      MAX_RESPONSE_SESSION_BYTES,
+    );
     expect(writePgSession).not.toHaveBeenCalled();
   });
 

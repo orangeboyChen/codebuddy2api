@@ -1,4 +1,10 @@
+import { request as httpRequest } from 'node:http';
 import { expect, test, type APIRequestContext } from '@playwright/test';
+
+import {
+  BYTES_PER_MIB,
+  MAX_REQUEST_BODY_BYTES,
+} from '../lib/server/shared/body-limits';
 
 const json = (body: unknown) => ({
   data: body,
@@ -695,6 +701,64 @@ test.describe('Full route coverage', () => {
       );
       expect((await readJson(response)).error ?? true).toBeTruthy();
     }
+  });
+
+  test('parses a Responses body above the old Next.js cap', async ({
+    request,
+  }) => {
+    const send = (input: string) =>
+      request.post('/v1/responses', {
+        ...json({ model: 'missing-model', input, stream: true }),
+      });
+
+    const baseline = await send('hello');
+    const response = await send('x'.repeat(12 * BYTES_PER_MIB));
+
+    expect(response.status()).toBe(baseline.status());
+    expect((await readJson(response)).error).toEqual(
+      (await readJson(baseline)).error,
+    );
+  });
+
+  test('returns 413 for chunked Responses bodies above the Next.js buffer cap', async ({
+    baseURL,
+  }) => {
+    const oversizedChunk = 'x'.repeat(BYTES_PER_MIB);
+    const result = await new Promise<{
+      status: number | undefined;
+      body: string;
+    }>((resolve, reject) => {
+      const request = httpRequest(
+        new URL('/v1/responses', baseURL),
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        (response) => {
+          response.setEncoding('utf8');
+          let body = '';
+          response.on('data', (chunk: string) => {
+            body += chunk;
+          });
+          response.on('end', () =>
+            resolve({ status: response.statusCode, body }),
+          );
+          response.on('error', reject);
+        },
+      );
+      request.on('error', reject);
+      request.write('{"stream":true,"input":"');
+      for (
+        let size = 0;
+        size < MAX_REQUEST_BODY_BYTES + 2 * BYTES_PER_MIB;
+        size += BYTES_PER_MIB
+      ) {
+        request.write(oversizedChunk);
+      }
+      request.end('"}');
+    });
+
+    expect(result.status).toBe(413);
+    const { error } = JSON.parse(result.body);
+    expect(error.detail.limit_bytes).toBe(MAX_REQUEST_BODY_BYTES);
+    expect(error.detail.received_bytes).toBeGreaterThan(MAX_REQUEST_BODY_BYTES);
   });
 
   test('covers CodeBuddy auth callback success and error query branches', async ({

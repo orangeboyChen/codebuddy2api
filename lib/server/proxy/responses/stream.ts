@@ -11,8 +11,13 @@ import {
 } from '../../shared/upstream-timeout';
 import type { ProxyContext } from '../codebuddy';
 
-import { storeResponseSession } from './session';
 import {
+  MAX_RESPONSE_SESSION_TOTAL_BYTES,
+  ResponseSessionTooLargeError,
+  storeResponseSession,
+} from './session';
+import {
+  buildResponseSessionFailedEvent,
   buildResponsesRequestEcho,
   buildResponsesWebSearchCallItem,
 } from './payload';
@@ -45,7 +50,6 @@ import type {
   TranscriptMessage,
 } from './types';
 import { getServerToolExecutions } from '../server-tools';
-import { MAX_RESPONSE_SESSION_TOTAL_BYTES } from './session';
 
 const MAX_STREAM_BUFFER_LENGTH = 1_000_000;
 const MAX_STREAM_TEXT_LENGTH = 2_000_000;
@@ -365,10 +369,14 @@ export const mapChatStreamToResponsesEventStream = (
                 '[CodeBuddy2API] Failed to persist Responses session',
                 error,
               );
-              enqueueEvent({
-                type: 'response.error',
-                error: { message: 'Failed to persist response session' },
-              });
+              enqueueEvent(
+                error instanceof ResponseSessionTooLargeError
+                  ? buildResponseSessionFailedEvent(responseId, error)
+                  : {
+                      type: 'response.error',
+                      error: { message: 'Failed to persist response session' },
+                    },
+              );
               controller.enqueue(encodeDoneFrame());
               releaseReader();
               controller.close();

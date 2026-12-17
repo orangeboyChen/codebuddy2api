@@ -9,6 +9,7 @@ import { updateSettings } from '@/lib/server/domain/config';
 import { resetCredentialRuntimeState } from '@/lib/server/domain/credentials';
 import { createProxyContextFromCredential } from '@/lib/server/proxy/codebuddy';
 import { createResponsesEventStream } from '@/lib/server/proxy/responses/event-stream';
+import * as responseSessions from '@/lib/server/proxy/responses/session';
 import type {
   ResponseSessionDefaults,
   TranscriptMessage,
@@ -331,6 +332,64 @@ describe('responses event stream', () => {
     // The search really ran, so the client is shown the call it paid for.
     expect(output.map((item) => item.type)).toContain('web_search_call');
     expect(body).toContain('data: [DONE]');
+  });
+
+  it.each([
+    { defaults: {}, mode: 'live' },
+    { defaults, mode: 'buffered' },
+  ])(
+    'ends a $mode stream with an explicit session size failure',
+    async ({ defaults: turnDefaults, mode }) => {
+      const bytes = responseSessions.MAX_RESPONSE_SESSION_BYTES + 1;
+      vi.spyOn(responseSessions, 'storeResponseSession').mockRejectedValueOnce(
+        new responseSessions.ResponseSessionTooLargeError(bytes),
+      );
+      if (mode === 'live') {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+          new Response(asLiveStream(ANSWER), {
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        );
+      } else {
+        mockUpstream(() => ({ payload: answerHop(ANSWER) }));
+      }
+
+      const body = await (await startTurn(turnDefaults)).text();
+      const events = eventsOf(body);
+      const opened = events.find((event) => event.type === 'response.created');
+      expect(events.at(-1)).toMatchObject({
+        type: 'response.failed',
+        response: {
+          id: (opened?.response as { id: string }).id,
+          status: 'failed',
+          error: {
+            code: 'session_too_large',
+            message: expect.stringContaining(`${bytes} bytes`),
+          },
+        },
+      });
+      expect(events.some((event) => event.type === 'response.completed')).toBe(
+        false,
+      );
+      expect(body).toContain('data: [DONE]');
+    },
+  );
+
+  it('reports other live stream persistence failures', async () => {
+    vi.spyOn(responseSessions, 'storeResponseSession').mockRejectedValueOnce(
+      new Error('Storage unavailable'),
+    );
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(asLiveStream(ANSWER), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+
+    const body = await (await startTurn({})).text();
+    expect(eventsOf(body).at(-1)).toMatchObject({
+      type: 'response.error',
+      error: { message: 'Failed to persist response session' },
+    });
   });
 
   it('replays the upstream error in the upstream words', async () => {

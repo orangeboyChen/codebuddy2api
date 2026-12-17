@@ -21,7 +21,10 @@ import {
   createResponseReasoningId,
   normalizeToolCallId,
 } from './ids';
-import { storeResponseSession } from './session';
+import {
+  storeResponseSession,
+  type ResponseSessionTooLargeError,
+} from './session';
 import { buildResponsesToolCallOutputItem } from './tools';
 import {
   buildAssistantTranscriptToolCalls,
@@ -332,6 +335,19 @@ export const mapChatResponseToResponsesPayload = async (
     ...buildResponsesRequestEcho(defaults),
   };
 };
+
+export const buildResponseSessionFailedEvent = (
+  responseId: string,
+  error: ResponseSessionTooLargeError,
+) => ({
+  type: 'response.failed',
+  response: {
+    id: responseId,
+    object: 'response',
+    status: 'failed',
+    error: { code: 'session_too_large', message: error.message },
+  },
+});
 
 export const buildResponsesWebSearchCallItem = (
   execution: ServerToolExecution | ServerToolInvocation,

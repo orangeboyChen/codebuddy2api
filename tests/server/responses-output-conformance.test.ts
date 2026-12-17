@@ -229,6 +229,82 @@ describe('responses output conformance', () => {
     });
   });
 
+  it('forwards parallel replayed calls and their results in one assistant turn', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(makeJsonResponse(weatherCallPayload()));
+
+    const response = await handleResponsesRequest(makeRequest(), {
+      input: [
+        { role: 'user', content: 'What is the weather in both cities?' },
+        { type: 'reasoning', summary: ['Check both cities.'] },
+        {
+          type: 'function_call',
+          name: 'get_weather',
+          call_id: 'call_shanghai',
+          arguments: '{"city":"Shanghai"}',
+        },
+        { type: 'reasoning', summary: [' Include Tokyo.'] },
+        {
+          type: 'function_call',
+          name: 'get_weather',
+          call_id: 'call_tokyo',
+          arguments: '{"city":"Tokyo"}',
+        },
+        {
+          type: 'function_call_output',
+          call_id: 'call_tokyo',
+          output: 'Rainy',
+        },
+        {
+          type: 'function_call_output',
+          call_id: 'call_shanghai',
+          output: 'Sunny',
+        },
+        {
+          type: 'function_call',
+          name: 'get_weather',
+          call_id: 'call_seoul',
+          arguments: '{}',
+        },
+        {
+          type: 'function_call_output',
+          call_id: 'call_seoul',
+          output: 'Cloudy',
+        },
+      ],
+      model: 'glm-5.1',
+      tools: [weatherTool()],
+    });
+
+    expect(response.status).toBe(200);
+    const upstreamBody = JSON.parse(
+      String(fetchMock.mock.calls[0]?.[1]?.body),
+    ) as JsonRecord;
+    expect(upstreamBody.messages).toMatchObject([
+      { role: 'user', content: 'What is the weather in both cities?' },
+      {
+        role: 'assistant',
+        content: null,
+        reasoning: 'Check both cities. Include Tokyo.',
+        tool_calls: [
+          {
+            id: 'call_shanghai',
+            function: { name: 'get_weather', arguments: '{"city":"Shanghai"}' },
+          },
+          {
+            id: 'call_tokyo',
+            function: { name: 'get_weather', arguments: '{"city":"Tokyo"}' },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_tokyo', content: 'Rainy' },
+      { role: 'tool', tool_call_id: 'call_shanghai', content: 'Sunny' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call_seoul' }] },
+      { role: 'tool', tool_call_id: 'call_seoul', content: 'Cloudy' },
+    ]);
+  });
+
   it('forwards and echoes a request that forbids parallel tool calls', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
