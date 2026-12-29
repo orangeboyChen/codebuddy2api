@@ -6477,6 +6477,7 @@ describe('server units', () => {
         searxngUrl: '',
         serperApiKey: '',
         tavilyApiKey: '',
+        keenableApiKey: '',
       });
       expect(getFetchBackendSettings(config)).toEqual({
         browserableApiKey: '',

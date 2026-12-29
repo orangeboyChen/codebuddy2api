@@ -19,6 +19,7 @@ export interface SearchBackendSettings {
   searxngUrl?: string;
   serperApiKey?: string;
   tavilyApiKey?: string;
+  keenableApiKey?: string;
 }
 
 export interface FetchBackendSettings {

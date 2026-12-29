@@ -19,6 +19,7 @@ export type SearchBackend =
   | 'codebuddy'
   | 'duckduckgo'
   | 'exa'
+  | 'keenable'
   | 'searxng'
   | 'serper'
   | 'tavily';
@@ -35,6 +36,7 @@ export const SEARCH_BACKENDS: readonly SearchBackend[] = [
   'serper',
   'bing',
   'exa',
+  'keenable',
 ];
 
 export const FETCH_BACKENDS: readonly FetchBackend[] = [
@@ -76,6 +78,7 @@ export const SEARCH_BACKEND_CONFIG_KEYS: Record<
   searxng: ['CODEBUDDY_SEARXNG_URL', 'CODEBUDDY_SEARXNG_API_KEY'],
   serper: ['CODEBUDDY_SERPER_API_KEY'],
   tavily: ['CODEBUDDY_TAVILY_API_KEY'],
+  keenable: ['CODEBUDDY_KEENABLE_API_KEY'],
 };
 
 export const FETCH_BACKEND_CONFIG_KEYS: Record<

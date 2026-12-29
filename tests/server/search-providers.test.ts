@@ -466,6 +466,7 @@ describe('search tool definitions and backend names', () => {
       'serper',
       'bing',
       'exa',
+      'keenable',
     ]);
     expect(FETCH_BACKENDS).toEqual([
       'codebuddy',
@@ -857,6 +858,7 @@ describe('search provider registry', () => {
         exa: 'exa-key',
         serper: 'serper-key',
         tavily: 'tavily-key',
+        keenable: 'keenable-key',
       } as const;
 
       for (const [engine, key] of Object.entries(engines)) {
