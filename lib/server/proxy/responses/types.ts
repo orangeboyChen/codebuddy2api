@@ -8,6 +8,9 @@ export interface ResponsesInputItem {
   content?: unknown;
   text?: string;
   arguments?: string;
+  input?: string;
+  namespace?: string;
+  server_label?: string;
   output?: unknown;
   name?: string;
   call_id?: string;

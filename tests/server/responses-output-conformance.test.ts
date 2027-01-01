@@ -305,6 +305,300 @@ describe('responses output conformance', () => {
     ]);
   });
 
+  it.each([false, true])(
+    'replays mixed tool calls and assistant text as one turn (stream=%s)',
+    async (stream) => {
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(
+          stream
+            ? makeSseResponse([
+                'data: {"choices":[{"delta":{"content":"done"}}]}',
+                'data: [DONE]',
+              ])
+            : makeJsonResponse(weatherCallPayload()),
+        );
+      const response = await handleResponsesRequest(makeRequest(), {
+        input: [
+          { role: 'user', content: 'Check the workspace' },
+          { role: 'assistant', content: 'First, ' },
+          {
+            type: 'function_call',
+            namespace: 'workspace',
+            name: 'inspect',
+            call_id: 'call_inspect',
+            arguments: '{}',
+          },
+          { role: 'assistant', content: 'then edit.' },
+          {
+            type: 'custom_tool_call',
+            name: 'apply_patch',
+            call_id: 'call_patch',
+            input: '*** Begin Patch\n*** End Patch',
+          },
+          {
+            type: 'custom_tool_call_output',
+            call_id: 'call_patch',
+            output: 'patched',
+          },
+          {
+            type: 'function_call_output',
+            call_id: 'call_inspect',
+            output: 'inspected',
+          },
+          { role: 'assistant', content: 'Verify the result.' },
+          {
+            type: 'custom_tool_call',
+            call_id: 'call_verify',
+            name: 'apply_patch',
+            arguments: 'fallback raw input',
+          },
+          {
+            type: 'custom_tool_call_output',
+            call_id: 'call_verify',
+            output: 'verified',
+          },
+        ],
+        model: 'glm-5.1',
+        stream,
+        tools: [
+          {
+            type: 'namespace',
+            name: 'other',
+            tools: [
+              {
+                type: 'function',
+                name: 'inspect',
+                parameters: { type: 'object' },
+              },
+            ],
+          },
+          {
+            type: 'namespace',
+            name: 'workspace',
+            tools: [
+              {
+                type: 'function',
+                name: 'inspect',
+                parameters: { type: 'object' },
+              },
+            ],
+          },
+          { type: 'custom', name: 'apply_patch' },
+        ],
+      });
+
+      expect(response.status).toBe(200);
+      await response.text();
+      const upstreamBody = JSON.parse(
+        String(fetchMock.mock.calls[0]?.[1]?.body),
+      );
+      expect(upstreamBody.messages).toEqual([
+        { role: 'user', content: 'Check the workspace' },
+        {
+          role: 'assistant',
+          content: 'First, then edit.',
+          tool_calls: [
+            {
+              id: 'call_inspect',
+              type: 'function',
+              function: { name: 'workspace__inspect', arguments: '{}' },
+            },
+            {
+              id: 'call_patch',
+              type: 'function',
+              function: {
+                name: 'apply_patch',
+                arguments: JSON.stringify({
+                  input: '*** Begin Patch\n*** End Patch',
+                }),
+              },
+            },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_patch', content: 'patched' },
+        { role: 'tool', tool_call_id: 'call_inspect', content: 'inspected' },
+        {
+          role: 'assistant',
+          content: 'Verify the result.',
+          tool_calls: [
+            {
+              id: 'call_verify',
+              type: 'function',
+              function: {
+                name: 'apply_patch',
+                arguments: '{"input":"fallback raw input"}',
+              },
+            },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_verify', content: 'verified' },
+      ]);
+    },
+  );
+
+  it('keeps structured assistant content and empty custom inputs when folding a call turn', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(makeJsonResponse(weatherCallPayload()));
+    const response = await handleResponsesRequest(makeRequest(), {
+      input: [
+        {
+          type: 'custom_tool_call',
+          name: 'apply_patch',
+          call_id: 'call_patch',
+        },
+        { role: 'assistant', content: 'Image: ' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'input_image', image_url: 'https://example.com/image.png' },
+          ],
+        },
+        { role: 'assistant', content: ' finished' },
+        {
+          type: 'mcp_call',
+          server_label: 'docs',
+          name: 'inspect',
+          call_id: 'call_inspect',
+        },
+        {
+          type: 'custom_tool_call_output',
+          call_id: 'call_patch',
+          output: 'done',
+        },
+        { type: 'mcp_call_output', call_id: 'call_inspect', output: 'done' },
+      ],
+      model: 'glm-5.1',
+      tools: [
+        { type: 'custom', name: 'apply_patch' },
+        {
+          type: 'mcp',
+          server_label: 'docs',
+          name: 'inspect',
+          parameters: { type: 'object' },
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    const upstreamBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(upstreamBody.messages).toEqual([
+      {
+        role: 'assistant',
+        content: [
+          'Image: ',
+          {
+            type: 'image_url',
+            image_url: { url: 'https://example.com/image.png' },
+          },
+          ' finished',
+        ],
+        tool_calls: [
+          {
+            id: 'call_patch',
+            type: 'function',
+            function: { name: 'apply_patch', arguments: '{"input":""}' },
+          },
+          {
+            id: 'call_inspect',
+            type: 'function',
+            function: { name: 'docs__inspect', arguments: '' },
+          },
+        ],
+      },
+      { role: 'tool', content: 'done', tool_call_id: 'call_patch' },
+      { role: 'tool', content: 'done', tool_call_id: 'call_inspect' },
+    ]);
+  });
+
+  it.each([false, true])(
+    'keeps the selected namespace on a stored tool turn (stream=%s)',
+    async (stream) => {
+      const call = {
+        id: 'call_inspect',
+        type: 'function',
+        function: { name: 'workspace__inspect', arguments: '{}' },
+      };
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          stream
+            ? makeSseResponse([
+                'data: ' +
+                  JSON.stringify({
+                    choices: [
+                      { delta: { tool_calls: [{ index: 0, ...call }] } },
+                    ],
+                  }),
+                'data: [DONE]',
+              ])
+            : makeJsonResponse({
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [call],
+                    },
+                  },
+                ],
+              }),
+        )
+        .mockResolvedValueOnce(makeJsonResponse(weatherCallPayload()));
+      const namespaceTool = (name: string) => ({
+        type: 'namespace',
+        name,
+        tools: [
+          { type: 'function', name: 'inspect', parameters: { type: 'object' } },
+        ],
+      });
+      const first = await handleResponsesRequest(makeRequest(), {
+        input: 'Inspect the workspace',
+        model: 'glm-5.1',
+        stream,
+        tools: [namespaceTool('other'), namespaceTool('workspace')],
+      });
+      const payload = stream
+        ? (readSseEvents(await first.text()).find(
+            (event) => event.type === 'response.completed',
+          )?.response as JsonRecord)
+        : await first.json();
+      expect(payload.output).toContainEqual(
+        expect.objectContaining({
+          type: 'function_call',
+          namespace: 'workspace',
+          call_id: 'call_inspect',
+        }),
+      );
+      const followUp = await handleResponsesRequest(makeRequest(), {
+        previous_response_id: String(payload.id),
+        input: [
+          {
+            type: 'function_call_output',
+            call_id: 'call_inspect',
+            output: 'inspected',
+          },
+        ],
+        model: 'glm-5.1',
+      });
+      expect(followUp.status).toBe(200);
+      const upstreamBody = JSON.parse(
+        String(fetchMock.mock.calls[1]?.[1]?.body),
+      );
+      expect(upstreamBody.messages).toContainEqual(
+        expect.objectContaining({
+          role: 'assistant',
+          tool_calls: [call],
+        }),
+      );
+      expect(upstreamBody.messages.at(-1)).toEqual({
+        role: 'tool',
+        tool_call_id: 'call_inspect',
+        content: 'inspected',
+      });
+    },
+  );
+
   it('forwards and echoes a request that forbids parallel tool calls', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
