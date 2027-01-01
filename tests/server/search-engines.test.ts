@@ -20,6 +20,7 @@ import {
   createJsonSearchProvider,
 } from '@/lib/server/search/providers/json-search';
 import { createSerperProvider } from '@/lib/server/search/providers/serper';
+import { createKeenableProvider } from '@/lib/server/search/providers/keenable';
 import { createTavilyProvider } from '@/lib/server/search/providers/tavily';
 import { resolveSearchProvider } from '@/lib/server/search';
 import { MAX_SNIPPET_LENGTH } from '@/lib/server/search/shared';
@@ -309,6 +310,40 @@ describe('Tavily', () => {
     const result = await createTavilyProvider({ apiKey: 'k' }).search('q');
 
     expect(result.results[0]).toMatchObject({ content: 'Text' });
+  });
+});
+
+describe('Keenable', () => {
+  it('posts the query and the result count with the key in X-API-Key', async () => {
+    const { calls } = stubJsonFetch({ results: [] });
+
+    await createKeenableProvider({ apiKey: 'keenable-key' }).search('hello');
+
+    expect(calls[0].url).toBe('https://api.keenable.ai/v1/search');
+    expect(calls[0].init.method).toBe('POST');
+    expect(bodyOf(calls[0].init)).toEqual({
+      max_results: expect.any(Number),
+      query: 'hello',
+    });
+    expect(headersOf(calls[0].init).get('X-API-Key')).toBe('keenable-key');
+    expect(headersOf(calls[0].init).get('Authorization')).toBeNull();
+  });
+
+  it('reads the snippet of each hit', async () => {
+    stubJsonFetch({
+      results: [
+        {
+          snippet: 'A snippet',
+          description: 'not used',
+          title: 'Title',
+          url: 'https://a.test',
+        },
+      ],
+    });
+
+    const result = await createKeenableProvider({ apiKey: 'k' }).search('q');
+
+    expect(result.results[0]).toMatchObject({ content: 'A snippet' });
   });
 });
 

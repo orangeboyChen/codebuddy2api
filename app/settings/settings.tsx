@@ -141,6 +141,7 @@ const SEARCH_BACKEND_LABELS: Record<string, string> = {
   searxng: 'SearXNG',
   serper: 'Serper (Google)',
   tavily: 'Tavily',
+  keenable: 'Keenable',
 };
 
 const FETCH_BACKEND_LABELS: Record<string, string> = {

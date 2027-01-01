@@ -31,6 +31,7 @@ import { createJinaFetchProvider } from './providers/jina';
 import { createLocalFetchProvider } from './providers/local-fetch';
 import { createSearxngProviderFromSettings } from './providers/searxng';
 import { createSerperProvider } from './providers/serper';
+import { createKeenableProvider } from './providers/keenable';
 import { createTavilyProvider } from './providers/tavily';
 
 /**
@@ -124,6 +125,7 @@ export const resolveSearchProvider = (
     exa: settings.exaApiKey,
     serper: settings.serperApiKey,
     tavily: settings.tavilyApiKey,
+    keenable: settings.keenableApiKey,
   }[resolved]?.trim();
 
   if (!apiKey) {
@@ -136,6 +138,7 @@ export const resolveSearchProvider = (
     exa: createExaProvider,
     serper: createSerperProvider,
     tavily: createTavilyProvider,
+    keenable: createKeenableProvider,
   }[resolved]({ apiKey });
 };
 

@@ -42,6 +42,7 @@ export interface RuntimeConfig {
   CODEBUDDY_DUCKDUCKGO_REGION: string;
   CODEBUDDY_BRAVE_API_KEY: string;
   CODEBUDDY_TAVILY_API_KEY: string;
+  CODEBUDDY_KEENABLE_API_KEY: string;
   CODEBUDDY_SERPER_API_KEY: string;
   CODEBUDDY_BING_API_KEY: string;
   CODEBUDDY_EXA_API_KEY: string;
@@ -83,6 +84,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   CODEBUDDY_DUCKDUCKGO_REGION: 'wt-wt',
   CODEBUDDY_BRAVE_API_KEY: '',
   CODEBUDDY_TAVILY_API_KEY: '',
+  CODEBUDDY_KEENABLE_API_KEY: '',
   CODEBUDDY_SERPER_API_KEY: '',
   CODEBUDDY_BING_API_KEY: '',
   CODEBUDDY_EXA_API_KEY: '',
@@ -118,6 +120,7 @@ const SETTING_LABELS_BY_LOCALE: Record<
     CODEBUDDY_DUCKDUCKGO_REGION: 'DuckDuckGo region',
     CODEBUDDY_BRAVE_API_KEY: 'Brave Search API key',
     CODEBUDDY_TAVILY_API_KEY: 'Tavily API key',
+    CODEBUDDY_KEENABLE_API_KEY: 'Keenable API key',
     CODEBUDDY_SERPER_API_KEY: 'Serper API key',
     CODEBUDDY_BING_API_KEY: 'Bing API key',
     CODEBUDDY_EXA_API_KEY: 'Exa API key',
@@ -147,6 +150,7 @@ const SETTING_LABELS_BY_LOCALE: Record<
     CODEBUDDY_DUCKDUCKGO_REGION: 'DuckDuckGo の地域',
     CODEBUDDY_BRAVE_API_KEY: 'Brave Search API キー',
     CODEBUDDY_TAVILY_API_KEY: 'Tavily API キー',
+    CODEBUDDY_KEENABLE_API_KEY: 'Keenable API キー',
     CODEBUDDY_SERPER_API_KEY: 'Serper API キー',
     CODEBUDDY_BING_API_KEY: 'Bing API キー',
     CODEBUDDY_EXA_API_KEY: 'Exa API キー',
@@ -175,6 +179,7 @@ const SETTING_LABELS_BY_LOCALE: Record<
     CODEBUDDY_DUCKDUCKGO_REGION: 'DuckDuckGo 区域',
     CODEBUDDY_BRAVE_API_KEY: 'Brave Search API Key',
     CODEBUDDY_TAVILY_API_KEY: 'Tavily API Key',
+    CODEBUDDY_KEENABLE_API_KEY: 'Keenable API Key',
     CODEBUDDY_SERPER_API_KEY: 'Serper API Key',
     CODEBUDDY_BING_API_KEY: 'Bing API Key',
     CODEBUDDY_EXA_API_KEY: 'Exa API Key',
@@ -366,6 +371,11 @@ export const getActiveConfig = async (): Promise<RuntimeConfig> => {
       persisted.CODEBUDDY_TAVILY_API_KEY ??
         process.env.CODEBUDDY_TAVILY_API_KEY,
     ),
+    CODEBUDDY_KEENABLE_API_KEY: normalizeValue(
+      'CODEBUDDY_KEENABLE_API_KEY',
+      persisted.CODEBUDDY_KEENABLE_API_KEY ??
+        process.env.CODEBUDDY_KEENABLE_API_KEY,
+    ),
     CODEBUDDY_SERPER_API_KEY: normalizeValue(
       'CODEBUDDY_SERPER_API_KEY',
       persisted.CODEBUDDY_SERPER_API_KEY ??
@@ -415,6 +425,7 @@ export const getSearchBackendSettings = (
     searxngUrl: config.CODEBUDDY_SEARXNG_URL,
     serperApiKey: config.CODEBUDDY_SERPER_API_KEY,
     tavilyApiKey: config.CODEBUDDY_TAVILY_API_KEY,
+    keenableApiKey: config.CODEBUDDY_KEENABLE_API_KEY,
   };
 };
 
