@@ -538,7 +538,7 @@ describe('Responses memory bounds', () => {
       model: 'gpt-5.5',
       stream: true,
     });
-    expect(await responsesStream.text()).toContain('"output_text":"responses"');
+    expect(await responsesStream.text()).toContain('response.failed');
 
     const anthropicStream = await handleMessagesRequest(
       new NextRequest('http://localhost/v1/messages', { method: 'POST' }),
@@ -580,14 +580,14 @@ describe('Responses memory bounds', () => {
       model: 'gpt-5.5',
       stream: true,
     });
-    expect(await oversizedRemainder.text()).toContain('response.completed');
+    expect(await oversizedRemainder.text()).toContain('response.failed');
 
     const oversizedComplete = await handleResponsesRequest(makeRequest(), {
       input: 'oversized complete frame',
       model: 'gpt-5.5',
       stream: true,
     });
-    expect(await oversizedComplete.text()).toContain('"complete"');
+    expect(await oversizedComplete.text()).toContain('response.failed');
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
@@ -655,7 +655,7 @@ describe('Responses memory bounds', () => {
   it('retains tool argument deltas until an unnamed streaming tool is finalized', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
-        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}\n\ndata: [DONE]\n\n',
         { headers: { 'Content-Type': 'text/event-stream' } },
       ),
     );
@@ -696,7 +696,7 @@ describe('Responses memory bounds', () => {
   it('emits argument deltas after a streaming tool call is registered', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
-        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_registered","function":{"name":"lookup","arguments":"{}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_registered","function":{"name":"lookup","arguments":"{}"}}]}}]}\n\ndata: [DONE]\n\n',
         { headers: { 'Content-Type': 'text/event-stream' } },
       ),
     );
@@ -725,7 +725,9 @@ describe('Responses memory bounds', () => {
     ).join('');
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+      new Response(body + 'data: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
     );
 
     const response = await handleResponsesRequest(makeRequest(), {
@@ -773,7 +775,7 @@ describe('Responses memory bounds', () => {
     const answer = 'z'.repeat(20_000);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
-        `data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
       ),
     );

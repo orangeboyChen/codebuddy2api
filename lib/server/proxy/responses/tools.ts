@@ -2,6 +2,7 @@
 // Responses <-> Chat tool translation
 // ---------------------------------------------------------------------------
 
+import { asRecord } from '../../shared/content';
 import { createErrorResponse } from '../../shared/http';
 import {
   buildWebFetchToolDefinition,
@@ -235,12 +236,16 @@ export const toSupportedChatTool = (
       return [];
     }
 
+    const chatName = namespace
+      ? flattenNamespaceToolName(namespace, definition.name)
+      : definition.name;
     return [
       {
-        chatName: definition.name,
+        chatName,
         kind: 'custom',
+        namespace,
         originalName: definition.name,
-        tool: definition,
+        tool: { ...definition, name: chatName },
       },
     ];
   }
@@ -315,10 +320,11 @@ export const findSupportedToolByName = (
     return null;
   }
 
+  const supported = getSupportedChatTools(tools);
   return (
-    getSupportedChatTools(tools).find(
-      (tool) => tool.chatName === name || tool.originalName === name,
-    ) ?? null
+    supported.find((tool) => tool.chatName === name) ??
+    supported.find((tool) => tool.originalName === name) ??
+    null
   );
 };
 
@@ -340,6 +346,22 @@ export const hasSupportedLongerToolNamePrefix = (
   });
 };
 
+/** Convert the Chat JSON envelope back to the typed Responses tool payload. */
+export const parseToolArgumentObject = (
+  argumentsText: string,
+): Record<string, unknown> => {
+  const parsed = asRecord(JSON.parse(argumentsText));
+  if (!parsed) throw new Error('Tool arguments must be a JSON object');
+  return parsed;
+};
+
+export const decodeCustomToolInput = (argumentsText: string): string => {
+  const value = parseToolArgumentObject(argumentsText)[CUSTOM_TOOL_INPUT_FIELD];
+  if (typeof value !== 'string')
+    throw new Error('Custom tool arguments must contain a string input');
+  return value;
+};
+
 export const buildResponsesToolCallOutputItem = (
   tools: ResponsesRequestBody['tools'],
   toolCall: {
@@ -351,6 +373,35 @@ export const buildResponsesToolCallOutputItem = (
   },
 ): Record<string, unknown> => {
   const originalTool = findSupportedToolByName(tools, toolCall.name);
+  if (originalTool?.kind === 'custom') {
+    return {
+      id: toolCall.id.replace(/^fc_/, 'ctc_'),
+      type: 'custom_tool_call',
+      call_id: toolCall.callId,
+      name: originalTool.originalName,
+      ...(originalTool.namespace ? { namespace: originalTool.namespace } : {}),
+      input:
+        toolCall.status === 'in_progress'
+          ? ''
+          : decodeCustomToolInput(toolCall.arguments),
+      status: toolCall.status,
+    };
+  }
+
+  if (originalTool?.kind === 'tool_search') {
+    return {
+      id: toolCall.id.replace(/^fc_/, 'tsc_'),
+      type: 'tool_search_call',
+      call_id: toolCall.callId,
+      execution: 'client',
+      arguments:
+        toolCall.status === 'in_progress'
+          ? {}
+          : parseToolArgumentObject(toolCall.arguments),
+      status: toolCall.status,
+    };
+  }
+
   const itemType = originalTool?.kind === 'mcp' ? 'mcp_call' : 'function_call';
   const item: Record<string, unknown> = {
     id: toolCall.id,

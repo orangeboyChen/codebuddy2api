@@ -7,7 +7,11 @@ export interface ResponsesInputItem {
   role?: string;
   content?: unknown;
   text?: string;
-  arguments?: string;
+  arguments?: string | Record<string, unknown>;
+  input?: string;
+  namespace?: string;
+  server_label?: string;
+  execution?: string;
   output?: unknown;
   name?: string;
   call_id?: string;

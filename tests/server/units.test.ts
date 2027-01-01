@@ -3209,7 +3209,7 @@ describe('server units', () => {
       )
       .mockResolvedValueOnce(
         new Response(
-          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"lookup_weather","arguments":"{\\"city\\":\\""}}]}}]}\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","function":{"name":"lookup_news","arguments":"{\\"topic\\":\\""}}]}}]}\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Shanghai\\"}"}}]}}]\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"tech\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"lookup_weather","arguments":"{\\"city\\":\\""}}]}}]}\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","function":{"name":"lookup_news","arguments":"{\\"topic\\":\\""}}]}}]}\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Shanghai\\"}"}}]}}]}\n\ndata: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"tech\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
           {
             status: 200,
             headers: {
@@ -5988,7 +5988,7 @@ describe('server units', () => {
       {
         type: 'function',
         function: {
-          name: 'raw_lookup',
+          name: 'workspace__raw_lookup',
           description: 'Custom tool raw_lookup',
           parameters: {
             type: 'object',
@@ -6846,7 +6846,7 @@ describe('server units', () => {
         { input: 'Break', model: 'glm-5.1', stream: true },
       );
 
-      await expect(response.text()).rejects.toThrow('socket exploded');
+      expect(await response.text()).toContain('response.failed');
     });
 
     it('stays silent when a native Responses stream is cancelled while stalled', async () => {

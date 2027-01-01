@@ -10,7 +10,12 @@ import {
   getValidatedPreviousSession,
   MAX_RESPONSE_TRANSCRIPT_MESSAGES,
 } from './session';
-import { findSupportedToolByName } from './tools';
+import {
+  CUSTOM_TOOL_INPUT_FIELD,
+  TOOL_SEARCH_PROXY_NAME,
+  findSupportedToolByName,
+  flattenNamespaceToolName,
+} from './tools';
 import type {
   ChatContentPart,
   ChatResponseToolCall,
@@ -37,7 +42,7 @@ export const buildAssistantTranscriptToolCalls = (
     function: {
       name:
         findSupportedToolByName(tools, toolCall.function?.name ?? '')
-          ?.originalName ??
+          ?.chatName ??
         toolCall.function?.name ??
         'function',
       arguments: toolCall.function?.arguments ?? '',
@@ -59,7 +64,7 @@ export const buildStreamingAssistantTranscriptToolCalls = (
     function: {
       arguments: toolCallState.arguments,
       name:
-        findSupportedToolByName(tools, toolCallState.name)?.originalName ??
+        findSupportedToolByName(tools, toolCallState.name)?.chatName ??
         toolCallState.name,
     },
   }));
@@ -182,7 +187,42 @@ export const mapInputItemToMessage = (
     return reasoning ? { role: 'assistant', content: null, reasoning } : null;
   }
 
-  if (item.type === 'function_call' || item.type === 'mcp_call') {
+  // A native client-side search is a tool call/result pair, just like
+  // other client tools. Provider-executed search items have no Chat turn.
+  if (item.type === 'tool_search_call') {
+    if (item.execution !== 'client' || !item.call_id) return null;
+    return {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        {
+          id: item.call_id,
+          type: 'function',
+          function: {
+            name: TOOL_SEARCH_PROXY_NAME,
+            arguments: stringifyContent(item.arguments),
+          },
+        },
+      ],
+    };
+  }
+
+  if (item.type === 'tool_search_output') {
+    if (item.execution !== 'client' || !item.call_id) return null;
+    return {
+      role: 'tool',
+      tool_call_id: item.call_id,
+      content: JSON.stringify(item.tools ?? []),
+    };
+  }
+
+  if (
+    item.type === 'function_call' ||
+    item.type === 'mcp_call' ||
+    item.type === 'custom_tool_call'
+  ) {
+    const name = item.name ?? 'function';
+    const namespace = item.namespace ?? item.server_label;
     return {
       role: 'assistant',
       content: null,
@@ -191,15 +231,25 @@ export const mapInputItemToMessage = (
           id: item.call_id ?? createResponseOutputId(),
           type: 'function',
           function: {
-            name: item.name ?? 'function',
-            arguments: item.arguments ?? '',
+            name: namespace ? flattenNamespaceToolName(namespace, name) : name,
+            arguments:
+              item.type === 'custom_tool_call'
+                ? JSON.stringify({
+                    [CUSTOM_TOOL_INPUT_FIELD]:
+                      item.input ?? stringifyContent(item.arguments),
+                  })
+                : stringifyContent(item.arguments),
           },
         },
       ],
     };
   }
 
-  if (item.type === 'function_call_output' || item.type === 'mcp_call_output') {
+  if (
+    item.type === 'function_call_output' ||
+    item.type === 'mcp_call_output' ||
+    item.type === 'custom_tool_call_output'
+  ) {
     // A tool may return an image, e.g. a screenshot. Keep it structured so the
     // Responses converter can rebuild it as an image; stringifying would hand
     // the model the base64 payload as text.
@@ -288,6 +338,22 @@ export const getStreamingToolCallLookupKeys = (
   return [`position:${position}`];
 };
 
+/** Merge assistant content without stringifying any image parts. */
+const mergeAssistantContent = (
+  previous: TranscriptContent | null,
+  next: TranscriptContent | null,
+): TranscriptContent | null => {
+  if (previous === null) return next;
+  if (next === null) return previous;
+  if (typeof previous === 'string' && typeof next === 'string') {
+    return previous + next;
+  }
+  return [
+    ...(typeof previous === 'string' ? [previous] : previous),
+    ...(typeof next === 'string' ? [next] : next),
+  ];
+};
+
 export const prepareTranscript = async (
   body: ResponsesRequestBody,
   accessKeyId: string | null,
@@ -318,13 +384,24 @@ export const prepareTranscript = async (
       : (resolvedPreviousSession?.model ?? (await getDefaultModel()));
   const additionalTools = Array.isArray(body.input)
     ? body.input.flatMap((item) =>
-        item?.type === 'additional_tools' && Array.isArray(item.tools)
+        (item?.type === 'additional_tools' ||
+          item?.type === 'tool_search_output') &&
+        Array.isArray(item.tools)
           ? item.tools
           : [],
       )
     : [];
   const baseTools = body.tools ?? resolvedPreviousSession?.defaults.tools;
-  const requestTools = [...(baseTools ?? []), ...additionalTools];
+  // Codex can replay the discovery result alongside already-loaded tools.
+  // Exact duplicate definitions must not become duplicate Chat declarations.
+  const requestTools = [
+    ...new Map(
+      [...(baseTools ?? []), ...additionalTools].map((tool) => [
+        JSON.stringify(tool),
+        tool,
+      ]),
+    ).values(),
+  ];
   const defaults = {
     instructions:
       body.instructions ??
@@ -375,10 +452,23 @@ export const prepareTranscript = async (
         return;
       }
 
-      // Consecutive replayed calls belong to one assistant turn. The chat
-      // upstream matches every following tool result against that turn.
-      if (previousInputMessage?.tool_calls && message.tool_calls) {
-        previousInputMessage.tool_calls.push(...message.tool_calls);
+      // Responses can emit several calls and assistant message items in
+      // one turn. Chat requires the entire call batch in a single assistant
+      // message immediately followed by its tool results. Keep text and
+      // reasoning accompanying the calls in the same assistant turn.
+      if (
+        previousInputMessage?.role === 'assistant' &&
+        message.role === 'assistant' &&
+        (previousInputMessage.tool_calls || message.tool_calls)
+      ) {
+        previousInputMessage.content = mergeAssistantContent(
+          previousInputMessage.content,
+          message.content,
+        );
+        previousInputMessage.tool_calls = [
+          ...(previousInputMessage.tool_calls ?? []),
+          ...(message.tool_calls ?? []),
+        ];
         message = previousInputMessage;
       } else {
         transcript.push(message);

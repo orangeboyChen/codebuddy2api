@@ -30,6 +30,8 @@ import {
 } from './ids';
 import {
   buildResponsesToolCallOutputItem,
+  findSupportedToolByName,
+  parseToolArgumentObject,
   getResponsesToolCallArgumentDeltaEventType,
   hasSupportedLongerToolNamePrefix,
 } from './tools';
@@ -68,7 +70,6 @@ export const mapChatStreamToResponsesEventStream = (
   emitOpeningEvents = true,
   emitServerToolLifecycle = true,
   providedOutputIndexAllocator?: () => number,
-  rejectErrorPayloads = false,
   /** See `mapChatResponseToResponsesPayload`: the announced `created_at`. */
   announcedCreatedAt?: number,
 ): Response => {
@@ -137,6 +138,31 @@ export const mapChatStreamToResponsesEventStream = (
       let buffer = '';
       let totalToolArgumentLength = 0;
       let streamRejected = false;
+      let sawDone = false;
+      let finishReason: string | null = null;
+
+      const failStream = (message: string) => {
+        streamRejected = true;
+        enqueueEvent({ type: 'response.error', error: { message } });
+        enqueueEvent({
+          type: 'response.failed',
+          response: {
+            id: responseId,
+            object: 'response',
+            created_at: createdAt,
+            model,
+            status: 'failed',
+            output: [],
+            ...buildResponsesRequestEcho(defaults),
+            error: { code: 'upstream_stream_error', message },
+          },
+        });
+      };
+
+      const usesWrappedArguments = (name: string): boolean => {
+        const kind = findSupportedToolByName(defaults.tools, name)?.kind;
+        return kind === 'custom' || kind === 'tool_search';
+      };
 
       const enqueueEvent = (payload: Record<string, unknown>): void => {
         const eventType =
@@ -292,32 +318,35 @@ export const mapChatStreamToResponsesEventStream = (
           return;
         }
 
+        const item = buildResponsesToolCallOutputItem(defaults.tools, {
+          arguments: '',
+          callId: toolCallState.callId,
+          id: toolCallState.outputItemId,
+          name: toolCallState.name || 'function',
+          status: 'in_progress',
+        });
+        toolCallState.outputItemId = String(item.id);
         enqueueEvent({
           type: 'response.output_item.added',
-          item: buildResponsesToolCallOutputItem(defaults.tools, {
-            arguments: '',
-            callId: toolCallState.callId,
-            id: toolCallState.outputItemId,
-            name: toolCallState.name || 'function',
-            status: 'in_progress',
-          }),
+          item,
           output_index: toolCallState.outputIndex,
           response_id: responseId,
         });
 
         toolCallState.addedEmitted = true;
-        toolCallState.pendingArgumentDeltas.forEach((delta) => {
-          enqueueEvent({
-            type: getResponsesToolCallArgumentDeltaEventType(
-              defaults.tools,
-              toolCallState.name,
-            ),
-            delta,
-            item_id: toolCallState.outputItemId,
-            output_index: toolCallState.outputIndex,
-            response_id: responseId,
+        if (!usesWrappedArguments(toolCallState.name))
+          toolCallState.pendingArgumentDeltas.forEach((delta) => {
+            enqueueEvent({
+              type: getResponsesToolCallArgumentDeltaEventType(
+                defaults.tools,
+                toolCallState.name,
+              ),
+              delta,
+              item_id: toolCallState.outputItemId,
+              output_index: toolCallState.outputIndex,
+              response_id: responseId,
+            });
           });
-        });
         toolCallState.pendingArgumentDeltas = [];
       };
 
@@ -330,6 +359,58 @@ export const mapChatStreamToResponsesEventStream = (
           }
 
           if (done) {
+            // EOF is not success without an upstream completion marker.
+            if (!sawDone && !finishReason) {
+              failStream('Upstream stream ended before completion');
+            } else if (
+              finishReason === 'length' ||
+              finishReason === 'content_filter'
+            ) {
+              streamRejected = true;
+              enqueueEvent({
+                type: 'response.incomplete',
+                response: {
+                  id: responseId,
+                  object: 'response',
+                  created_at: createdAt,
+                  model,
+                  status: 'incomplete',
+                  output: [],
+                  ...buildResponsesRequestEcho(defaults),
+                  incomplete_details: {
+                    reason:
+                      finishReason === 'length'
+                        ? 'max_output_tokens'
+                        : 'content_filter',
+                  },
+                },
+              });
+            }
+            if (!streamRejected) {
+              try {
+                for (const state of toolCallStates.values()) {
+                  parseToolArgumentObject(state.arguments);
+                  // Validate the wrapper before storing or claiming a completed call.
+                  buildResponsesToolCallOutputItem(defaults.tools, {
+                    arguments: state.arguments,
+                    callId: state.callId,
+                    id: state.outputItemId,
+                    name: state.name,
+                    status: 'completed',
+                  });
+                }
+              } catch {
+                failStream(
+                  'Upstream stream returned incomplete or invalid tool arguments',
+                );
+              }
+            }
+            if (streamRejected) {
+              controller.enqueue(encodeDoneFrame());
+              releaseReader();
+              controller.close();
+              return;
+            }
             const transcriptToolCalls =
               buildStreamingAssistantTranscriptToolCalls(
                 [...toolCallStates.values()],
@@ -384,25 +465,45 @@ export const mapChatStreamToResponsesEventStream = (
             }
             [...toolCallStates.values()].forEach((toolCallState) => {
               maybeEmitToolCallAdded(toolCallState, true);
-              enqueueEvent({
-                type: 'response.output_item.done',
-                item: buildResponsesToolCallOutputItem(defaults.tools, {
+              const completed = buildResponsesToolCallOutputItem(
+                defaults.tools,
+                {
                   arguments: toolCallState.arguments,
                   callId: toolCallState.callId,
                   id: toolCallState.outputItemId,
                   name: toolCallState.name || 'function',
                   status: 'completed',
-                }),
+                },
+              );
+              const eventRef = {
+                item_id: toolCallState.outputItemId,
                 output_index: toolCallState.outputIndex,
                 response_id: responseId,
-              });
+              };
+              if (completed.type === 'custom_tool_call') {
+                enqueueEvent({
+                  type: 'response.custom_tool_call_input.delta',
+                  delta: completed.input,
+                  ...eventRef,
+                });
+                enqueueEvent({
+                  type: 'response.custom_tool_call_input.done',
+                  input: completed.input,
+                  ...eventRef,
+                });
+              } else if (completed.type !== 'tool_search_call') {
+                enqueueEvent({
+                  type: getResponsesToolCallArgumentDeltaEventType(
+                    defaults.tools,
+                    toolCallState.name,
+                  ).replace('.delta', '.done'),
+                  arguments: toolCallState.arguments,
+                  ...eventRef,
+                });
+              }
               enqueueEvent({
-                type: getResponsesToolCallArgumentDeltaEventType(
-                  defaults.tools,
-                  toolCallState.name,
-                ).replace('.delta', '.done'),
-                arguments: toolCallState.arguments,
-                item_id: toolCallState.outputItemId,
+                type: 'response.output_item.done',
+                item: completed,
                 output_index: toolCallState.outputIndex,
                 response_id: responseId,
               });
@@ -490,7 +591,7 @@ export const mapChatStreamToResponsesEventStream = (
           const frames = buffer.split('\n\n');
           buffer = frames.pop()!;
           if (buffer.length > MAX_STREAM_BUFFER_LENGTH) {
-            buffer = '';
+            failStream('Upstream SSE frame exceeds the maximum size');
           }
 
           for (const frame of frames) {
@@ -498,7 +599,8 @@ export const mapChatStreamToResponsesEventStream = (
               break;
             }
             if (frame.length > MAX_STREAM_BUFFER_LENGTH) {
-              continue;
+              failStream('Upstream SSE frame exceeds the maximum size');
+              break;
             }
             const line = frame
               .split('\n')
@@ -510,9 +612,11 @@ export const mapChatStreamToResponsesEventStream = (
 
             const raw = line.slice(6).trim();
 
-            if (!raw || raw === '[DONE]') {
+            if (raw === '[DONE]') {
+              sawDone = true;
               continue;
             }
+            if (!raw) continue;
 
             // The upstream here is the chat pipeline, which reports a deadline
             // as a terminal error chunk and closes cleanly. Surfacing it keeps
@@ -520,17 +624,14 @@ export const mapChatStreamToResponsesEventStream = (
             const upstreamError = readTimeoutFrame(frame);
 
             if (upstreamError !== null) {
-              streamRejected = true;
-              enqueueEvent({
-                type: 'response.error',
-                error: { message: upstreamError },
-              });
+              failStream(upstreamError);
               break;
             }
 
             try {
               const payload = JSON.parse(raw) as {
                 choices?: Array<{
+                  finish_reason?: string | null;
                   delta?: {
                     content?: string;
                     reasoning_content?: string;
@@ -540,23 +641,18 @@ export const mapChatStreamToResponsesEventStream = (
                 error?: unknown;
                 usage?: unknown;
               };
-              if (rejectErrorPayloads && payload.error) {
+              if (payload.error) {
                 const error =
                   typeof payload.error === 'object'
                     ? (payload.error as { message?: unknown })
                     : null;
-                streamRejected = true;
-                enqueueEvent({
-                  type: 'response.error',
-                  error: {
-                    message:
-                      typeof error?.message === 'string'
-                        ? error.message
-                        : typeof payload.error === 'string'
-                          ? payload.error
-                          : 'Upstream request failed',
-                  },
-                });
+                failStream(
+                  typeof error?.message === 'string'
+                    ? error.message
+                    : typeof payload.error === 'string'
+                      ? payload.error
+                      : 'Upstream request failed',
+                );
                 break;
               }
               // The final upstream chunk carries the aggregated usage, so
@@ -564,6 +660,8 @@ export const mapChatStreamToResponsesEventStream = (
               if (payload.usage !== undefined) {
                 latestUsage = payload.usage;
               }
+              finishReason =
+                payload.choices?.[0]?.finish_reason ?? finishReason;
               const delta = payload.choices?.[0]?.delta;
 
               if (delta?.content) {
@@ -668,7 +766,10 @@ export const mapChatStreamToResponsesEventStream = (
                   }
                   totalToolArgumentLength += toolCall.function.arguments.length;
                   current.arguments = `${current.arguments}${toolCall.function.arguments}`;
-                  if (current.addedEmitted) {
+                  if (
+                    current.addedEmitted &&
+                    !usesWrappedArguments(current.name)
+                  ) {
                     enqueueEvent({
                       type: getResponsesToolCallArgumentDeltaEventType(
                         defaults.tools,
@@ -679,7 +780,7 @@ export const mapChatStreamToResponsesEventStream = (
                       output_index: current.outputIndex,
                       response_id: responseId,
                     });
-                  } else {
+                  } else if (!current.addedEmitted) {
                     current.pendingArgumentDeltas.push(
                       toolCall.function.arguments,
                     );
@@ -691,13 +792,7 @@ export const mapChatStreamToResponsesEventStream = (
                   toolCallStateKeys.set(key, current.canonicalKey);
                 });
               });
-            } catch (error) {
-              if (
-                error instanceof Error &&
-                error.message.includes('maximum size')
-              ) {
-                streamRejected = true;
-              }
+            } catch {
               console.error(
                 '[CodeBuddy2API] Failed to parse upstream SSE frame',
                 {
@@ -705,12 +800,7 @@ export const mapChatStreamToResponsesEventStream = (
                   frame: raw.slice(0, 1000),
                 },
               );
-              enqueueEvent({
-                type: 'response.error',
-                error: {
-                  message: 'Failed to parse upstream SSE frame',
-                },
-              });
+              failStream('Failed to parse upstream SSE frame');
             }
           }
 
@@ -719,6 +809,7 @@ export const mapChatStreamToResponsesEventStream = (
               await reader!.cancel();
             } finally {
               releaseReader();
+              controller.enqueue(encodeDoneFrame());
               controller.close();
             }
             return;
@@ -731,8 +822,10 @@ export const mapChatStreamToResponsesEventStream = (
         const timeoutMessage = toUpstreamTimeoutMessage(error);
 
         if (timeoutMessage === null) {
-          closer.mark();
-          controller.error(error);
+          failStream('Upstream stream failed before completion');
+          releaseReader();
+          controller.enqueue(encodeDoneFrame());
+          controller.close();
           return;
         }
 
