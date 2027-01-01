@@ -447,6 +447,43 @@ export const mapChatResponseToResponsesStream = async (
   }): Array<Record<string, unknown>> => {
     const itemId = String(item.id ?? '');
 
+    if (item.type === 'custom_tool_call') {
+      const eventRef = {
+        item_id: itemId,
+        output_index,
+        response_id: responseId,
+      };
+      return [
+        {
+          item: { ...item, input: '', status: 'in_progress' },
+          output_index,
+          response_id: responseId,
+          type: 'response.output_item.added',
+        },
+        {
+          type: 'response.custom_tool_call_input.delta',
+          delta: item.input,
+          ...eventRef,
+        },
+        {
+          type: 'response.custom_tool_call_input.done',
+          input: item.input,
+          ...eventRef,
+        },
+      ];
+    }
+
+    if (item.type === 'tool_search_call') {
+      return [
+        {
+          item: { ...item, arguments: {}, status: 'in_progress' },
+          output_index,
+          response_id: responseId,
+          type: 'response.output_item.added',
+        },
+      ];
+    }
+
     if (item.type !== 'web_search_call') {
       return [
         {

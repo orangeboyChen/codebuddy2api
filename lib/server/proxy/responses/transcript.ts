@@ -12,6 +12,7 @@ import {
 } from './session';
 import {
   CUSTOM_TOOL_INPUT_FIELD,
+  TOOL_SEARCH_PROXY_NAME,
   findSupportedToolByName,
   flattenNamespaceToolName,
 } from './tools';
@@ -186,6 +187,35 @@ export const mapInputItemToMessage = (
     return reasoning ? { role: 'assistant', content: null, reasoning } : null;
   }
 
+  // A native client-side search is a tool call/result pair, just like
+  // other client tools. Provider-executed search items have no Chat turn.
+  if (item.type === 'tool_search_call') {
+    if (item.execution !== 'client' || !item.call_id) return null;
+    return {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        {
+          id: item.call_id,
+          type: 'function',
+          function: {
+            name: TOOL_SEARCH_PROXY_NAME,
+            arguments: stringifyContent(item.arguments),
+          },
+        },
+      ],
+    };
+  }
+
+  if (item.type === 'tool_search_output') {
+    if (item.execution !== 'client' || !item.call_id) return null;
+    return {
+      role: 'tool',
+      tool_call_id: item.call_id,
+      content: JSON.stringify(item.tools ?? []),
+    };
+  }
+
   if (
     item.type === 'function_call' ||
     item.type === 'mcp_call' ||
@@ -201,17 +231,14 @@ export const mapInputItemToMessage = (
           id: item.call_id ?? createResponseOutputId(),
           type: 'function',
           function: {
-            name:
-              namespace && item.type !== 'custom_tool_call'
-                ? flattenNamespaceToolName(namespace, name)
-                : name,
+            name: namespace ? flattenNamespaceToolName(namespace, name) : name,
             arguments:
               item.type === 'custom_tool_call'
                 ? JSON.stringify({
                     [CUSTOM_TOOL_INPUT_FIELD]:
-                      item.input ?? item.arguments ?? '',
+                      item.input ?? stringifyContent(item.arguments),
                   })
-                : (item.arguments ?? ''),
+                : stringifyContent(item.arguments),
           },
         },
       ],
@@ -357,13 +384,24 @@ export const prepareTranscript = async (
       : (resolvedPreviousSession?.model ?? (await getDefaultModel()));
   const additionalTools = Array.isArray(body.input)
     ? body.input.flatMap((item) =>
-        item?.type === 'additional_tools' && Array.isArray(item.tools)
+        (item?.type === 'additional_tools' ||
+          item?.type === 'tool_search_output') &&
+        Array.isArray(item.tools)
           ? item.tools
           : [],
       )
     : [];
   const baseTools = body.tools ?? resolvedPreviousSession?.defaults.tools;
-  const requestTools = [...(baseTools ?? []), ...additionalTools];
+  // Codex can replay the discovery result alongside already-loaded tools.
+  // Exact duplicate definitions must not become duplicate Chat declarations.
+  const requestTools = [
+    ...new Map(
+      [...(baseTools ?? []), ...additionalTools].map((tool) => [
+        JSON.stringify(tool),
+        tool,
+      ]),
+    ).values(),
+  ];
   const defaults = {
     instructions:
       body.instructions ??

@@ -351,7 +351,6 @@ export const createResponsesEventStream = async (
               false,
               true,
               allocateOutputIndex,
-              true,
               createdAt,
             )
           : mapChatResponseToResponsesStream(
